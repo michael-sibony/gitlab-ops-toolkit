@@ -1,0 +1,350 @@
+---
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    # Chaque lundi : détecte une image ou une dépendance qui ne démarre plus.
+    - cron: "23 5 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  LINT_PYTHON_VERSION: "3.13"
+  TRIVY_IMAGE: aquasec/trivy:0.77.0
+  SONAR_SCANNER_IMAGE: sonarsource/sonar-scanner-cli:12.5.0.4351_8.5.0
+
+jobs:
+  yamllint:
+    name: Lint YAML (yamllint)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.LINT_PYTHON_VERSION }}
+      - name: Installer yamllint
+        run: pip install "$(grep '^yamllint==' requirements-lint.txt)"
+      - name: yamllint
+        run: yamllint --strict .
+
+  ansible-lint:
+    name: Lint Ansible (ansible-lint, profil production)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ansible
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.LINT_PYTHON_VERSION }}
+      - name: Installer Ansible et ansible-lint
+        run: pip install -r ../requirements-lint.txt
+      - name: Installer les collections Ansible
+        run: ansible-galaxy collection install -r requirements.yml
+      - name: ansible-lint
+        run: ansible-lint --profile production
+      - name: Vérifier la syntaxe des playbooks
+        run: |
+          for playbook in playbooks/*.yml; do
+            ansible-playbook --syntax-check "$playbook"
+          done
+
+  shellcheck:
+    name: Lint Bash (shellcheck)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: shellcheck (sévérité « style », la plus stricte)
+        run: |
+          shellcheck --version
+          shellcheck -x -S style scripts/*.sh scripts/lib/*.sh scripts/ci/*.sh
+      - name: Vérifier la syntaxe bash et les droits d'exécution
+        run: |
+          for script in scripts/*.sh scripts/ci/*.sh; do
+            bash -n "$script"
+            test -x "$script" || { echo "::error file=$script::script non exécutable"; exit 1; }
+          done
+
+  python:
+    name: Python ${{ matrix.python }} (pytest + ruff)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.13", "3.15"]
+    defaults:
+      run:
+        working-directory: tools/upgrade-path
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Installer l'outil et ses dépendances de test
+        run: pip install -e ".[dev]"
+      - name: ruff (lint et format)
+        run: |
+          ruff check .
+          ruff format --check .
+      - name: pytest avec couverture (90 % minimum)
+        run: pytest --cov --cov-report=term-missing
+      - name: Essai de la commande installée
+        run: gitlab-upgrade-path 17.2.4 19.6.3
+
+  compose:
+    name: Compose (docker compose config)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Valider la stack (profil par défaut et profil « qualite »)
+        run: |
+          docker compose version
+          docker compose --env-file compose/.env.example -f compose/docker-compose.yml config --quiet
+          docker compose --env-file compose/.env.example -f compose/docker-compose.yml --profile qualite config --quiet
+      - name: Vérifier que toutes les images sont épinglées
+        run: |
+          images="$(docker compose --env-file compose/.env.example -f compose/docker-compose.yml --profile qualite config --images)"
+          echo "$images"
+          if grep -Eqv '^[^:]+:[^:]+$' <<<"$images" || grep -Eq ':latest$' <<<"$images"; then
+            echo "::error::image sans version épinglée"
+            exit 1
+          fi
+      - name: Tester scripts/init-env.sh (secrets générés, valeurs imposées)
+        run: |
+          ./scripts/init-env.sh -o "$RUNNER_TEMP/test.env" --set GITLAB_HTTP_PORT=8081
+          if grep -q CHANGE_ME "$RUNNER_TEMP/test.env"; then echo "::error::secret non généré"; exit 1; fi
+          grep -q '^GITLAB_HTTP_PORT=8081$' "$RUNNER_TEMP/test.env"
+          test "$(stat -c %a "$RUNNER_TEMP/test.env")" = 600
+          if ./scripts/init-env.sh -o "$RUNNER_TEMP/test.env"; then echo "::error::écrasement sans --force"; exit 1; fi
+          docker compose --env-file "$RUNNER_TEMP/test.env" -f compose/docker-compose.yml --profile qualite config --quiet
+
+  trivy:
+    name: Sécurité (Trivy, IaC et secrets)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Trivy, bloquant sur HIGH et CRITICAL
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -v "$HOME/.cache/trivy:/root/.cache/trivy" "$TRIVY_IMAGE" \
+            fs --scanners misconfig,secret --severity HIGH,CRITICAL --exit-code 1 --no-progress /src
+      - name: Rapport SARIF complet (toutes sévérités)
+        if: always()
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -v "$RUNNER_TEMP:/out" -v "$HOME/.cache/trivy:/root/.cache/trivy" \
+            "$TRIVY_IMAGE" fs --scanners misconfig,secret --format sarif --output /out/trivy.sarif --no-progress /src
+      - name: Publier dans l'onglet Security de GitHub
+        if: always() && github.event_name != 'pull_request'
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: ${{ runner.temp }}/trivy.sarif
+          category: trivy
+
+  smoke-gitlab:
+    name: Smoke GitLab CE réel (démarrage, API, runner, sauvegarde, restauration)
+    needs: [compose, shellcheck]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      COMPOSE_FILE: ${{ github.workspace }}/compose/docker-compose.yml
+      GITLAB_URL: http://127.0.0.1:8080
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Préparer .env (secrets générés, URL locale)
+        run: |
+          ./scripts/init-env.sh \
+            --set GITLAB_EXTERNAL_URL=http://127.0.0.1:8080 \
+            --set GITLAB_HOSTNAME=gitlab.ci.test \
+            --set GITLAB_CPUS=3
+          grep -E '^(GITLAB_VERSION|GITLAB_RUNNER_VERSION)=' compose/.env
+          echo "EXPECTED_VERSION=$(sed -n 's/^GITLAB_VERSION=//p' compose/.env)" >> "$GITHUB_ENV"
+
+      - name: Télécharger les images
+        run: docker compose pull gitlab gitlab-runner
+
+      - name: Démarrer GitLab CE et GitLab Runner
+        run: |
+          docker compose up -d gitlab gitlab-runner
+          docker compose ps
+
+      - name: Attendre /-/readiness (15 minutes au plus)
+        run: |
+          deadline=$((SECONDS + 900))
+          until [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$GITLAB_URL/-/readiness")" = "200" ]; do
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "::error::GitLab n'est pas prêt après 15 minutes"
+              exit 1
+            fi
+            echo "$(date +%T) en attente, conteneur : $(docker inspect --format '{{.State.Health.Status}}' "$(docker compose ps -q gitlab)")"
+            sleep 20
+          done
+          echo "GitLab prêt après ${SECONDS} s"
+
+      - name: Vérifier le healthcheck Docker du conteneur GitLab
+        run: |
+          for _ in $(seq 1 30); do
+            status="$(docker inspect --format '{{.State.Health.Status}}' "$(docker compose ps -q gitlab)")"
+            if [ "$status" = "healthy" ]; then echo "healthcheck : $status"; exit 0; fi
+            sleep 10
+          done
+          echo "::error::healthcheck du conteneur gitlab : $status"
+          exit 1
+
+      - name: Créer un jeton API éphémère
+        run: |
+          token="$(./scripts/ci/smoke-helpers.sh token)"
+          echo "::add-mask::$token"
+          echo "GITLAB_TOKEN=$token" >> "$GITHUB_ENV"
+
+      - name: Contrôles post-montée de version (sondes, connexion, /api/v4/version)
+        run: ./scripts/post-upgrade-check.sh --url "$GITLAB_URL" --expected-version "$EXPECTED_VERSION"
+
+      - name: Enregistrer le runner (exécuteur docker) et vérifier qu'il est en ligne
+        run: ./scripts/ci/smoke-helpers.sh runner-online
+
+      - name: Créer un projet et valider .gitlab-ci.yml avec l'API CI Lint
+        run: |
+          project="$(./scripts/ci/smoke-helpers.sh create-project controle-restauration)"
+          echo "SEED_PROJECT=$project" >> "$GITHUB_ENV"
+          ./scripts/ci/smoke-helpers.sh ci-lint .gitlab-ci.yml "$project"
+
+      - name: Sauvegarde (scripts/gitlab-backup.sh)
+        run: |
+          ./scripts/gitlab-backup.sh --dest "$RUNNER_TEMP/backups" --keep-days 7 | tee "$RUNNER_TEMP/backup.env"
+          cat "$RUNNER_TEMP/backup.env" >> "$GITHUB_ENV"
+          ls -l "$RUNNER_TEMP/backups"
+
+      - name: Ajouter des données après la sauvegarde
+        run: |
+          project="$(./scripts/ci/smoke-helpers.sh create-project cree-apres-sauvegarde)"
+          echo "LATE_PROJECT=$project" >> "$GITHUB_ENV"
+
+      - name: Restauration (scripts/gitlab-restore.sh)
+        run: ./scripts/gitlab-restore.sh --backup "$BACKUP_FILE" --yes
+
+      - name: Attendre /-/readiness après restauration (15 minutes au plus)
+        run: |
+          deadline=$((SECONDS + 900))
+          until [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$GITLAB_URL/-/readiness")" = "200" ]; do
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "::error::GitLab n'est pas revenu après la restauration"
+              exit 1
+            fi
+            echo "$(date +%T) en attente après restauration"
+            sleep 20
+          done
+          echo "GitLab prêt après ${SECONDS} s"
+
+      - name: Vérifier la restauration (données, dépôt, secrets, migrations)
+        run: |
+          ./scripts/ci/smoke-helpers.sh verify-restore "$SEED_PROJECT" "$LATE_PROJECT"
+          ./scripts/post-upgrade-check.sh --url "$GITLAB_URL" --expected-version "$EXPECTED_VERSION" --deep
+
+      - name: Journaux en cas d'échec
+        if: failure()
+        run: |
+          docker compose ps
+          docker compose logs --tail 300
+
+      - name: Arrêter et supprimer la stack
+        if: always()
+        run: docker compose down --volumes --remove-orphans
+
+  smoke-sonarqube:
+    name: Smoke SonarQube réel (mise en service, analyse, quality gate)
+    needs: [compose, shellcheck, python]
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      COMPOSE_FILE: ${{ github.workspace }}/compose/docker-compose.yml
+      SONAR_URL: http://127.0.0.1:9000
+      PROJECT_KEY: gitlab-ops-toolkit_upgrade-path
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Paramètres noyau requis par SonarQube
+        run: sudo sysctl -w vm.max_map_count=524288 fs.file-max=131072
+
+      - name: Préparer .env et démarrer SonarQube + PostgreSQL
+        run: |
+          ./scripts/init-env.sh
+          docker compose --profile qualite pull sonarqube-db sonarqube
+          docker compose --profile qualite up -d sonarqube-db sonarqube
+
+      - name: Attendre que SonarQube soit « UP » (10 minutes au plus)
+        run: |
+          deadline=$((SECONDS + 600))
+          until curl -fsS --max-time 10 "$SONAR_URL/api/system/status" 2>/dev/null | grep -q '"status":"UP"'; do
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "::error::SonarQube n'est pas « UP » après 10 minutes"
+              exit 1
+            fi
+            echo "$(date +%T) en attente de SonarQube"
+            sleep 15
+          done
+          curl -fsS "$SONAR_URL/api/system/status"
+
+      - name: Mise en service (mot de passe admin, quality gate, projet, jeton)
+        run: |
+          password="Ci-$(openssl rand -hex 12)-Aa1!"
+          echo "::add-mask::$password"
+          echo "SONAR_ADMIN_PASSWORD=$password" >> "$GITHUB_ENV"
+          output="$(SONAR_ADMIN_PASSWORD="$password" ./scripts/sonarqube-bootstrap.sh --project-key "$PROJECT_KEY" --project-name gitlab-upgrade-path)"
+          token="$(sed -n 's/^SONAR_TOKEN=//p' <<<"$output")"
+          echo "::add-mask::$token"
+          echo "SONAR_TOKEN=$token" >> "$GITHUB_ENV"
+
+      - name: Relancer la mise en service (idempotence)
+        run: ./scripts/sonarqube-bootstrap.sh
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.LINT_PYTHON_VERSION }}
+
+      - name: Tests avec rapport de couverture
+        working-directory: tools/upgrade-path
+        run: |
+          pip install -e ".[dev]"
+          pytest --cov --cov-report=xml
+
+      - name: Analyse SonarQube de tools/upgrade-path (attend la quality gate)
+        run: |
+          docker run --rm --network forge_net \
+            -e SONAR_HOST_URL=http://sonarqube:9000 -e SONAR_TOKEN \
+            -v "$PWD/tools/upgrade-path:/usr/src:ro" \
+            "$SONAR_SCANNER_IMAGE" \
+            -Dsonar.qualitygate.wait=true -Dsonar.qualitygate.timeout=300 \
+            -Dsonar.working.directory=/tmp/scannerwork -Dsonar.scm.disabled=true
+
+      - name: Vérifier la quality gate et les mesures par l'API
+        run: |
+          auth="admin:$SONAR_ADMIN_PASSWORD"
+          gate="$(curl -fsS -u "$auth" "$SONAR_URL/api/qualitygates/get_by_project?project=$PROJECT_KEY" | jq -r '.qualityGate.name')"
+          status="$(curl -fsS -u "$auth" "$SONAR_URL/api/qualitygates/project_status?projectKey=$PROJECT_KEY" | jq -r '.projectStatus.status')"
+          echo "Quality gate : $gate, statut : $status"
+          metrics="ncloc,coverage,bugs,vulnerabilities,code_smells,duplicated_lines_density"
+          curl -fsS -u "$auth" \
+            "$SONAR_URL/api/measures/component?component=$PROJECT_KEY&metricKeys=$metrics" \
+            | jq -r '.component.measures[] | "\(.metric) = \(.value)"'
+          [ "$gate" = "Forge" ] && [ "$status" = "OK" ]
+
+      - name: Journaux en cas d'échec
+        if: failure()
+        run: docker compose --profile qualite logs --tail 300 sonarqube sonarqube-db
+
+      - name: Arrêter et supprimer la stack
+        if: always()
+        run: docker compose --profile qualite down --volumes --remove-orphans

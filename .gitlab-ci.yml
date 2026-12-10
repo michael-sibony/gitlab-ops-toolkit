@@ -1,0 +1,245 @@
+---
+# Pipeline GitLab CI, mêmes étapes que .github/workflows/ci.yml.
+#
+# Les jobs « smoke-* » démarrent une vraie stack avec Docker-in-Docker : ils demandent un
+# runner à exécuteur docker en mode privilégié, avec environ 10 Go de RAM. Ils tournent
+# sur les pipelines planifiés, depuis l'interface (bouton « Run pipeline »), quand la
+# stack change sur la branche par défaut, ou à la main.
+#
+# Ce fichier est validé par l'API CI Lint d'un vrai GitLab CE dans le job smoke-gitlab
+# de la CI GitHub (scripts/ci/smoke-helpers.sh ci-lint).
+
+stages:
+  - lint
+  - test
+  - validate
+  - security
+  - smoke
+
+variables:
+  LINT_PYTHON_IMAGE: python:3.13-slim
+  DOCKER_IMAGE: docker:29.10-cli
+  DIND_IMAGE: docker:29.10-dind
+  TRIVY_IMAGE: aquasec/trivy:0.77.0
+  SONAR_SCANNER_IMAGE: sonarsource/sonar-scanner-cli:12.5.0.4351_8.5.0
+  PIP_CACHE_DIR: $CI_PROJECT_DIR/.cache/pip
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - if: $CI_COMMIT_BRANCH
+
+default:
+  interruptible: true
+  retry:
+    max: 1
+    when:
+      - runner_system_failure
+      - stuck_or_timeout_failure
+
+.pip-cache:
+  cache:
+    key: pip-$CI_JOB_NAME_SLUG
+    paths:
+      - .cache/pip
+
+.smoke:
+  stage: smoke
+  image: $DOCKER_IMAGE
+  services:
+    - name: $DIND_IMAGE
+      alias: docker
+  variables:
+    DOCKER_HOST: tcp://docker:2375
+    DOCKER_TLS_CERTDIR: ""
+    COMPOSE_FILE: $CI_PROJECT_DIR/compose/docker-compose.yml
+  timeout: 1h
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" || $CI_PIPELINE_SOURCE == "web"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      changes:
+        - compose/**/*
+        - scripts/**/*
+        - .gitlab-ci.yml
+    - when: manual
+      allow_failure: true
+  before_script:
+    - apk add --no-cache bash coreutils curl jq openssl
+  after_script:
+    - docker compose --profile qualite down --volumes --remove-orphans || true
+
+# --- Lint ---------------------------------------------------------------------
+
+yamllint:
+  stage: lint
+  image: $LINT_PYTHON_IMAGE
+  extends: .pip-cache
+  script:
+    - pip install "$(grep '^yamllint==' requirements-lint.txt)"
+    - yamllint --strict .
+
+ansible-lint:
+  stage: lint
+  image: $LINT_PYTHON_IMAGE
+  extends: .pip-cache
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends git > /dev/null
+    - pip install -r requirements-lint.txt
+    - cd ansible
+    - ansible-galaxy collection install -r requirements.yml
+  script:
+    - ansible-lint --profile production
+    - for playbook in playbooks/*.yml; do ansible-playbook --syntax-check "$playbook" || exit 1; done
+
+shellcheck:
+  stage: lint
+  image: koalaman/shellcheck-alpine:v0.11.0
+  script:
+    - shellcheck --version
+    - shellcheck -x -S style scripts/*.sh scripts/lib/*.sh scripts/ci/*.sh
+
+# --- Tests --------------------------------------------------------------------
+
+python:
+  stage: test
+  image: python:${PYTHON_VERSION}-slim
+  extends: .pip-cache
+  parallel:
+    matrix:
+      - PYTHON_VERSION: ["3.11", "3.13", "3.15"]
+  before_script:
+    - cd tools/upgrade-path
+    - pip install -e ".[dev]"
+  script:
+    - ruff check .
+    - ruff format --check .
+    - pytest --cov --cov-report=term --cov-report=xml --junitxml=report.xml
+    - gitlab-upgrade-path 17.2.4 19.6.3
+  coverage: '/^TOTAL.*\s(\d+(?:\.\d+)?)%$/'
+  artifacts:
+    when: always
+    reports:
+      junit: tools/upgrade-path/report.xml
+      coverage_report:
+        coverage_format: cobertura
+        path: tools/upgrade-path/coverage.xml
+
+# --- Validation ---------------------------------------------------------------
+
+compose-config:
+  stage: validate
+  image: $DOCKER_IMAGE
+  before_script:
+    - apk add --no-cache bash coreutils openssl
+  script:
+    - docker compose version
+    - docker compose --env-file compose/.env.example -f compose/docker-compose.yml config --quiet
+    - docker compose --env-file compose/.env.example -f compose/docker-compose.yml --profile qualite config --quiet
+    - images="$(docker compose --env-file compose/.env.example -f compose/docker-compose.yml --profile qualite config --images)"
+    - echo "$images"
+    - if echo "$images" | grep -Eqv '^[^:]+:[^:]+$' || echo "$images" | grep -Eq ':latest$'; then echo "image non épinglée"; exit 1; fi
+    - ./scripts/init-env.sh -o /tmp/test.env --set GITLAB_HTTP_PORT=8081
+    - if grep -q CHANGE_ME /tmp/test.env; then echo "secret non généré"; exit 1; fi
+    - grep -q '^GITLAB_HTTP_PORT=8081$' /tmp/test.env
+    - test "$(stat -c %a /tmp/test.env)" = 600
+
+# --- Sécurité -----------------------------------------------------------------
+
+trivy:
+  stage: security
+  image:
+    name: $TRIVY_IMAGE
+    entrypoint: [""]
+  variables:
+    TRIVY_CACHE_DIR: .trivycache/
+  cache:
+    key: trivy
+    paths:
+      - .trivycache/
+  script:
+    - trivy fs --scanners misconfig,secret --severity HIGH,CRITICAL --exit-code 1 --no-progress .
+    - trivy fs --scanners misconfig,secret --format json --output trivy-report.json --no-progress .
+  artifacts:
+    when: always
+    paths:
+      - trivy-report.json
+
+# --- Tests de bout en bout (Docker-in-Docker) ---------------------------------
+
+smoke-gitlab:
+  extends: .smoke
+  variables:
+    GITLAB_URL: http://docker:8080
+  script:
+    - >-
+      ./scripts/init-env.sh
+      --set GITLAB_EXTERNAL_URL=http://docker:8080
+      --set GITLAB_BIND_ADDRESS=0.0.0.0
+      --set GITLAB_MONITORING_WHITELIST=0.0.0.0/0
+      --set GITLAB_CPUS=2
+    - docker compose up -d gitlab gitlab-runner
+    - |
+      deadline=$(( $(date +%s) + 900 ))
+      until [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$GITLAB_URL/-/readiness")" = "200" ]; do
+        if [ "$(date +%s)" -ge "$deadline" ]; then echo "GitLab n'est pas prêt après 15 minutes"; exit 1; fi
+        echo "$(date +%T) en attente de GitLab"
+        sleep 20
+      done
+    - export GITLAB_TOKEN="$(./scripts/ci/smoke-helpers.sh token)"
+    - export EXPECTED_VERSION="$(sed -n 's/^GITLAB_VERSION=//p' compose/.env)"
+    - ./scripts/post-upgrade-check.sh --url "$GITLAB_URL" --expected-version "$EXPECTED_VERSION"
+    - ./scripts/ci/smoke-helpers.sh runner-online
+    - SEED_PROJECT="$(./scripts/ci/smoke-helpers.sh create-project controle-restauration)"
+    - ./scripts/ci/smoke-helpers.sh ci-lint .gitlab-ci.yml "$SEED_PROJECT"
+    - ./scripts/gitlab-backup.sh --dest "$CI_PROJECT_DIR/backups" --keep-days 7 > backup.env
+    - . ./backup.env
+    - LATE_PROJECT="$(./scripts/ci/smoke-helpers.sh create-project cree-apres-sauvegarde)"
+    - ./scripts/gitlab-restore.sh --backup "$BACKUP_FILE" --yes
+    - |
+      deadline=$(( $(date +%s) + 900 ))
+      until [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$GITLAB_URL/-/readiness")" = "200" ]; do
+        if [ "$(date +%s)" -ge "$deadline" ]; then echo "GitLab n'est pas revenu après restauration"; exit 1; fi
+        sleep 20
+      done
+    - ./scripts/ci/smoke-helpers.sh verify-restore "$SEED_PROJECT" "$LATE_PROJECT"
+    - ./scripts/post-upgrade-check.sh --url "$GITLAB_URL" --expected-version "$EXPECTED_VERSION" --deep
+
+smoke-sonarqube:
+  extends: .smoke
+  variables:
+    SONAR_URL: http://docker:9000
+    PROJECT_KEY: gitlab-ops-toolkit_upgrade-path
+  script:
+    # Le noyau de l'hôte du runner n'est pas réglable depuis le job : mmap désactivé.
+    - >-
+      ./scripts/init-env.sh
+      --set SONARQUBE_BIND_ADDRESS=0.0.0.0
+      --set SONARQUBE_SEARCH_JAVA_OPTS=-Dnode.store.allow_mmap=false
+    - docker compose --profile qualite up -d sonarqube-db sonarqube
+    - |
+      deadline=$(( $(date +%s) + 600 ))
+      until curl -fsS --max-time 10 "$SONAR_URL/api/system/status" 2>/dev/null | grep -q '"status":"UP"'; do
+        if [ "$(date +%s)" -ge "$deadline" ]; then echo "SonarQube n'est pas UP après 10 minutes"; exit 1; fi
+        sleep 15
+      done
+    - export SONAR_ADMIN_PASSWORD="Ci-$(openssl rand -hex 12)-Aa1!"
+    - export SONAR_TOKEN="$(./scripts/sonarqube-bootstrap.sh --project-key "$PROJECT_KEY" | sed -n 's/^SONAR_TOKEN=//p')"
+    - ./scripts/sonarqube-bootstrap.sh
+    - apk add --no-cache python3
+    - python3 -m venv /tmp/venv
+    - /tmp/venv/bin/pip install -e "tools/upgrade-path[dev]"
+    - (cd tools/upgrade-path && /tmp/venv/bin/pytest --cov --cov-report=xml)
+    - >-
+      cid="$(docker create --network forge_net
+      -e SONAR_HOST_URL=http://sonarqube:9000 -e SONAR_TOKEN
+      "$SONAR_SCANNER_IMAGE"
+      -Dsonar.qualitygate.wait=true -Dsonar.qualitygate.timeout=300
+      -Dsonar.working.directory=/tmp/scannerwork -Dsonar.scm.disabled=true)"
+    - docker cp tools/upgrade-path/. "$cid:/usr/src"
+    - docker start -a "$cid"
+    - >-
+      curl -fsS -u "admin:$SONAR_ADMIN_PASSWORD"
+      "$SONAR_URL/api/qualitygates/project_status?projectKey=$PROJECT_KEY"
+      | jq -e '.projectStatus.status == "OK"'
