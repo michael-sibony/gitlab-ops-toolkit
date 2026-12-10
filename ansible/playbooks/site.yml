@@ -1,0 +1,24 @@
+---
+# Déploiement complet d'un serveur de forge (idempotent, relançable).
+#   ansible-playbook playbooks/site.yml -i inventories/<env>/hosts.yml --ask-vault-pass
+# Commencer par la recette : --limit forge_recette
+
+- name: Préparer et durcir les serveurs de la forge
+  hosts: forge
+  become: true
+  roles:
+    - role: common
+      tags: [common]
+    - role: hardening
+      tags: [hardening]
+    - role: docker
+      tags: [docker]
+
+- name: Déployer la stack GitLab et planifier les sauvegardes
+  hosts: forge
+  become: true
+  roles:
+    - role: gitlab_stack
+      tags: [gitlab]
+    - role: backup
+      tags: [backup]

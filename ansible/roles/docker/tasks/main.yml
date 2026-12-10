@@ -1,0 +1,57 @@
+---
+- name: Retirer les paquets Docker non officiels en conflit
+  ansible.builtin.apt:
+    name: "{{ docker_conflicting_packages }}"
+    state: absent
+
+- name: Installer les prérequis du dépôt Docker
+  ansible.builtin.apt:
+    name:
+      - ca-certificates
+      - curl
+      - python3-debian
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Déclarer le dépôt APT officiel de Docker
+  ansible.builtin.deb822_repository:
+    name: docker
+    types: [deb]
+    uris: "{{ docker_apt_repo_url }}/{{ ansible_facts['distribution'] | lower }}"
+    suites: ["{{ ansible_facts['distribution_release'] }}"]
+    components: [stable]
+    architectures:
+      - "{{ docker_apt_arch_map[ansible_facts['architecture']] | default(ansible_facts['architecture']) }}"
+    signed_by: "{{ docker_apt_repo_url }}/{{ ansible_facts['distribution'] | lower }}/gpg"
+    state: present
+
+- name: Installer Docker Engine et le plugin Compose
+  ansible.builtin.apt:
+    name: "{{ docker_packages }}"
+    state: present
+    update_cache: true
+
+- name: Configurer le démon Docker
+  ansible.builtin.copy:
+    dest: /etc/docker/daemon.json
+    content: "{{ docker_daemon_options | to_nice_json }}\n"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Redémarrer Docker
+
+- name: Démarrer Docker au boot
+  ansible.builtin.systemd_service:
+    name: docker
+    state: started
+    enabled: true
+
+- name: Ajouter les comptes autorisés au groupe docker
+  ansible.builtin.user:
+    name: "{{ docker_user }}"
+    groups: [docker]
+    append: true
+  loop: "{{ docker_users }}"
+  loop_control:
+    loop_var: docker_user

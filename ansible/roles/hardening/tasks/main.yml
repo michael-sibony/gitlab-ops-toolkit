@@ -1,0 +1,15 @@
+---
+- name: Durcir le serveur SSH
+  ansible.builtin.import_tasks: ssh.yml
+
+- name: Configurer le pare-feu UFW
+  ansible.builtin.import_tasks: firewall.yml
+
+- name: Configurer fail2ban
+  ansible.builtin.import_tasks: fail2ban.yml
+
+- name: Configurer les mises à jour de sécurité automatiques
+  ansible.builtin.import_tasks: updates.yml
+
+- name: Appliquer les paramètres noyau
+  ansible.builtin.import_tasks: sysctl.yml

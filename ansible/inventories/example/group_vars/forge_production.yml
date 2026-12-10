@@ -1,0 +1,4 @@
+---
+gitlab_stack_hostname: gitlab.example.org
+gitlab_stack_sonarqube_enabled: true
+backup_keep_days: 30

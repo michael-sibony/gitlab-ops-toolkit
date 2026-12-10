@@ -1,0 +1,13 @@
+---
+# Scripts installés par le rôle gitlab_stack.
+backup_scripts_dir: /opt/gitlab-ops/scripts
+backup_compose_file: /opt/gitlab-ops/compose/docker-compose.yml
+# Dossier local des archives. Une copie hors site reste indispensable (règle 3-2-1).
+backup_dest_dir: /srv/backups/gitlab
+backup_keep_days: 14
+# Composants exclus de gitlab-backup, ex. "registry,artifacts" (vide = tout).
+backup_skip: ""
+backup_env_file: /etc/gitlab-ops/backup.env
+# Planification systemd (OnCalendar) et étalement aléatoire.
+backup_on_calendar: "*-*-* 02:30:00"
+backup_randomized_delay: 15min

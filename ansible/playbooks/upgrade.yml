@@ -1,0 +1,93 @@
+---
+# Montée de version de GitLab, UNE étape à la fois (un arrêt obligatoire par passage).
+#
+#   1. calculer le chemin : gitlab-upgrade-path <version actuelle> <cible>
+#   2. pour chaque étape, en recette d'abord :
+#      ansible-playbook playbooks/upgrade.yml -e gitlab_upgrade_target=19.5.10-ce.0
+#   3. puis en production : -e upgrade_hosts=forge_production
+#
+# Le playbook refuse une cible qui sauterait un arrêt obligatoire, refuse de partir
+# si des migrations d'arrière-plan sont en cours, et sauvegarde avant de toucher à rien.
+
+- name: Monter GitLab d'une étape
+  hosts: "{{ upgrade_hosts | default('forge_recette') }}"
+  become: true
+  serial: 1
+  vars:
+    gitlab_upgrade_target: ""
+    gitlab_upgrade_skip_conditional: false
+    upgrade_compose: "docker compose -f {{ gitlab_stack_dir }}/compose/docker-compose.yml exec -T gitlab"
+    upgrade_skip_flag: "{{ ' --skip-conditional' if gitlab_upgrade_skip_conditional | bool else '' }}"
+
+  pre_tasks:
+    - name: Vérifier le format de la version cible
+      ansible.builtin.assert:
+        that:
+          - gitlab_upgrade_target is match('^[0-9]+\.[0-9]+\.[0-9]+-(ce|ee)\.[0-9]+$')
+        fail_msg: "Passer -e gitlab_upgrade_target=X.Y.Z-ce.0 (une étape du chemin calculé)."
+        quiet: true
+
+    - name: Lire la version en service
+      ansible.builtin.command:
+        cmd: "{{ upgrade_compose }} cat /opt/gitlab/embedded/service/gitlab-rails/VERSION"
+      register: upgrade_current
+      changed_when: false
+
+    - name: Calculer le chemin avec tools/upgrade-path (poste de contrôle)
+      ansible.builtin.command:
+        cmd: >-
+          python3 -m gitlab_upgrade_path {{ upgrade_current.stdout | trim }}
+          {{ gitlab_upgrade_target }} --format json{{ upgrade_skip_flag }}
+      environment:
+        PYTHONPATH: "{{ playbook_dir | dirname | dirname }}/tools/upgrade-path/src"
+      delegate_to: localhost
+      become: false
+      register: upgrade_path
+      changed_when: false
+
+    - name: Refuser une cible qui saute un arrêt obligatoire
+      ansible.builtin.assert:
+        that:
+          - upgrade_stops | length == 0
+        fail_msg: >-
+          La cible saute un ou plusieurs arrêts obligatoires. Chemin complet :
+          {{ (upgrade_path.stdout | from_json)['etapes'] | map(attribute='affichage') | join(' -> ') }}
+        quiet: true
+      vars:
+        upgrade_stops: "{{ (upgrade_path.stdout | from_json)['etapes'] | selectattr('type', 'in', ['arret', 'arret_conditionnel']) | list }}"
+
+    - name: Vérifier qu'aucune migration d'arrière-plan n'est en cours
+      ansible.builtin.command:
+        cmd: >-
+          {{ upgrade_compose }} gitlab-rails runner
+          'puts Gitlab::Database::BackgroundMigration::BatchedMigration.queued.count'
+      register: upgrade_pending
+      changed_when: false
+      failed_when: (upgrade_pending.stdout_lines | last | default('1') | int) != 0
+
+    - name: Sauvegarder avant la montée de version
+      ansible.builtin.systemd_service:
+        name: gitlab-backup.service
+        state: started
+
+  roles:
+    - role: gitlab_stack
+      vars:
+        gitlab_stack_gitlab_version: "{{ gitlab_upgrade_target }}"
+
+  post_tasks:
+    - name: Contrôler l'instance après la montée de version
+      ansible.builtin.command:
+        argv:
+          - "{{ gitlab_stack_dir }}/scripts/post-upgrade-check.sh"
+          - --url
+          - "http://127.0.0.1:{{ gitlab_stack_http_port | default(8080) }}"
+          - --expected-version
+          - "{{ gitlab_upgrade_target }}"
+          - --deep
+      register: upgrade_check
+      changed_when: false
+
+    - name: Afficher le bilan des contrôles
+      ansible.builtin.debug:
+        var: upgrade_check.stderr_lines

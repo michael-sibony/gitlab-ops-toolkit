@@ -1,0 +1,6 @@
+---
+# Recette : reçoit chaque montée de version AVANT la production,
+# avec une copie restaurée des données de production.
+gitlab_stack_hostname: gitlab.recette.example.org
+gitlab_stack_sonarqube_enabled: true
+backup_keep_days: 7

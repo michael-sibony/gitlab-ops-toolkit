@@ -1,0 +1,55 @@
+---
+- name: Refuser les clés SSH d'exemple (évite de verrouiller le serveur)
+  ansible.builtin.assert:
+    that:
+      - common_admin_ssh_public_keys | length > 0
+      - common_admin_ssh_public_keys | select('search', 'A_REMPLACER') | list | length == 0
+      - common_admin_passwordless_sudo or common_admin_password_hash != '!'
+    fail_msg: >-
+      Renseigner common_admin_ssh_public_keys avec de vraies clés publiques
+      (et common_admin_password_hash si common_admin_passwordless_sudo est false).
+    quiet: true
+
+- name: Installer les paquets de base
+  ansible.builtin.apt:
+    name: "{{ common_packages }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Régler le fuseau horaire
+  community.general.timezone:
+    name: "{{ common_timezone }}"
+
+- name: Activer la synchronisation de l'heure (chrony)
+  ansible.builtin.systemd_service:
+    name: chrony
+    state: started
+    enabled: true
+
+- name: Créer le compte d'administration non root
+  ansible.builtin.user:
+    name: "{{ common_admin_user }}"
+    shell: /bin/bash
+    groups: [sudo]
+    append: true
+    create_home: true
+    password: "{{ common_admin_password_hash }}"
+    update_password: on_create
+
+- name: Installer les clés SSH du compte d'administration
+  ansible.posix.authorized_key:
+    user: "{{ common_admin_user }}"
+    key: "{{ common_admin_ssh_public_keys | join('\n') }}"
+    exclusive: true
+    state: present
+
+- name: Autoriser sudo sans mot de passe pour le compte d'administration
+  ansible.builtin.copy:
+    dest: "/etc/sudoers.d/90-{{ common_admin_user }}"
+    content: "{{ common_admin_user }} ALL=(ALL:ALL) NOPASSWD: ALL\n"
+    owner: root
+    group: root
+    mode: "0440"
+    validate: /usr/sbin/visudo -cf %s
+  when: common_admin_passwordless_sudo | bool

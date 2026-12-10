@@ -1,0 +1,19 @@
+---
+common_timezone: Europe/Paris
+common_admin_user: exploitant
+common_admin_ssh_public_keys: []
+# true : sudo sans mot de passe (automatisation). false : fournir un hash de mot de passe.
+common_admin_passwordless_sudo: true
+common_admin_password_hash: "!"
+common_packages:
+  - acl
+  - ca-certificates
+  - chrony
+  - curl
+  - gnupg
+  - jq
+  - python3-debian
+  - python3-yaml
+  - rsync
+  - sudo
+  - tar

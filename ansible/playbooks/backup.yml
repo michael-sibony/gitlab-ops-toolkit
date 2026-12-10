@@ -1,0 +1,22 @@
+---
+# Sauvegarde immédiate (en plus de la sauvegarde planifiée), par exemple avant une
+# intervention : ansible-playbook playbooks/backup.yml --limit forge_production
+
+- name: Lancer une sauvegarde GitLab immédiate
+  hosts: forge
+  become: true
+  tasks:
+    - name: Exécuter le service de sauvegarde (attend la fin)
+      ansible.builtin.systemd_service:
+        name: gitlab-backup.service
+        state: started
+
+    - name: Lire la fin du journal de la sauvegarde
+      ansible.builtin.command:
+        cmd: journalctl --unit gitlab-backup.service --lines 15 --no-pager --output cat
+      register: backup_journal
+      changed_when: false
+
+    - name: Afficher le résultat
+      ansible.builtin.debug:
+        var: backup_journal.stdout_lines

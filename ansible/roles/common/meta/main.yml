@@ -1,0 +1,19 @@
+---
+galaxy_info:
+  author: Michael Sibony
+  description: Paquets de base, heure système et compte d'administration non root.
+  license: MIT
+  min_ansible_version: "2.17"
+  platforms:
+    - name: Debian
+      versions:
+        - bookworm
+        - trixie
+    - name: Ubuntu
+      versions:
+        - jammy
+        - noble
+  galaxy_tags:
+    - system
+    - users
+dependencies: []

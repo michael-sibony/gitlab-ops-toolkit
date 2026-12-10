@@ -1,0 +1,20 @@
+# Géré par Ansible (rôle hardening) : ne pas modifier à la main.
+# Inspiré des recommandations ANSSI pour un usage sécurisé d'OpenSSH.
+# sshd retient la première valeur lue : ce fichier passe avant les autres réglages.
+Port {{ hardening_ssh_port }}
+PermitRootLogin no
+PubkeyAuthentication yes
+AuthenticationMethods publickey
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitEmptyPasswords no
+PermitUserEnvironment no
+MaxAuthTries {{ hardening_ssh_max_auth_tries }}
+LoginGraceTime {{ hardening_ssh_login_grace_time }}
+ClientAliveInterval {{ hardening_ssh_client_alive_interval }}
+ClientAliveCountMax {{ hardening_ssh_client_alive_count_max }}
+X11Forwarding no
+AllowAgentForwarding no
+AllowTcpForwarding no
+LogLevel VERBOSE
+AllowUsers {{ hardening_ssh_allow_users | join(' ') }}

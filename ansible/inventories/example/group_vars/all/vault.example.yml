@@ -1,0 +1,7 @@
+---
+# Modèle des secrets. Dans un vrai inventaire :
+#   1. renommer en vault.yml ;
+#   2. remplacer les valeurs (ex. openssl rand -hex 32) ;
+#   3. ansible-vault encrypt vault.yml
+# Ne jamais committer un vault.yml non chiffré.
+vault_sonarqube_db_password: "CHANGE_ME_au_moins_16_caracteres"

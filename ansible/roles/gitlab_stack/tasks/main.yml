@@ -1,0 +1,85 @@
+---
+- name: Vérifier les variables de la stack
+  ansible.builtin.assert:
+    that:
+      - gitlab_stack_external_url is match('^https?://')
+      - gitlab_stack_gitlab_version is match('^[0-9]+\.[0-9]+\.[0-9]+-(ce|ee)\.[0-9]+$')
+      - not (gitlab_stack_sonarqube_enabled | bool) or (gitlab_stack_sonarqube_db_password | length >= 16)
+      - not (gitlab_stack_sonarqube_db_password is search('CHANGE_ME'))
+    fail_msg: >-
+      Vérifier gitlab_stack_external_url, gitlab_stack_gitlab_version (X.Y.Z-ce.0) et
+      le mot de passe SonarQube (16 caractères minimum, stocké dans un vault chiffré).
+    quiet: true
+
+- name: Créer l'arborescence de la stack
+  ansible.builtin.file:
+    path: "{{ gitlab_stack_dir }}/{{ gitlab_stack_subdir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+  loop:
+    - compose
+    - scripts
+    - scripts/lib
+  loop_control:
+    loop_var: gitlab_stack_subdir
+
+- name: Copier le fichier compose
+  ansible.builtin.copy:
+    src: "{{ gitlab_stack_source_dir }}/compose/docker-compose.yml"
+    dest: "{{ gitlab_stack_dir }}/compose/docker-compose.yml"
+    owner: root
+    group: root
+    mode: "0640"
+
+- name: Copier les scripts d'exploitation
+  ansible.builtin.copy:
+    src: "{{ gitlab_stack_source_dir }}/scripts/{{ gitlab_stack_script }}"
+    dest: "{{ gitlab_stack_dir }}/scripts/{{ gitlab_stack_script }}"
+    owner: root
+    group: root
+    mode: "0750"
+  loop: "{{ gitlab_stack_scripts }}"
+  loop_control:
+    loop_var: gitlab_stack_script
+
+- name: Écrire le fichier .env de la stack
+  ansible.builtin.template:
+    src: env.j2
+    dest: "{{ gitlab_stack_dir }}/compose/.env"
+    owner: root
+    group: root
+    mode: "0600"
+  diff: false
+
+- name: Régler les paramètres noyau requis par SonarQube
+  ansible.posix.sysctl:
+    name: "{{ gitlab_stack_sysctl_item.key }}"
+    value: "{{ gitlab_stack_sysctl_item.value | string }}"
+    sysctl_file: /etc/sysctl.d/90-sonarqube.conf
+    state: present
+    reload: true
+  loop: "{{ gitlab_stack_sonarqube_sysctl | dict2items }}"
+  loop_control:
+    loop_var: gitlab_stack_sysctl_item
+    label: "{{ gitlab_stack_sysctl_item.key }}"
+  when: gitlab_stack_sonarqube_enabled | bool
+
+- name: Démarrer ou mettre à jour la stack Docker Compose
+  community.docker.docker_compose_v2:
+    project_src: "{{ gitlab_stack_dir }}/compose"
+    profiles: "{{ ['qualite'] if gitlab_stack_sonarqube_enabled | bool else [] }}"
+    state: present
+    pull: missing
+    remove_orphans: true
+
+- name: Attendre que GitLab soit prêt (/-/readiness)
+  ansible.builtin.uri:
+    url: "{{ gitlab_stack_probe_url }}/-/readiness"
+    status_code: 200
+  register: gitlab_stack_readiness
+  until: gitlab_stack_readiness.status == 200
+  retries: "{{ (gitlab_stack_ready_timeout | int / 15) | round(0, 'ceil') | int }}"
+  delay: 15
+  changed_when: false

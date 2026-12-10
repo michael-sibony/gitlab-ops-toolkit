@@ -1,0 +1,53 @@
+---
+# --- SSH ----------------------------------------------------------------------
+hardening_ssh_port: 22
+# Comptes autorisés à se connecter. Ne jamais laisser vide (le rôle le refuse).
+hardening_ssh_allow_users: []
+hardening_ssh_max_auth_tries: 3
+hardening_ssh_login_grace_time: 30
+hardening_ssh_client_alive_interval: 300
+hardening_ssh_client_alive_count_max: 2
+
+# --- Pare-feu UFW -------------------------------------------------------------
+# Attention : les ports publiés par Docker contournent UFW (voir docs/securite.md).
+hardening_ufw_allowed_tcp_ports: [22]
+hardening_ufw_rate_limit_ssh: true
+
+# --- fail2ban -----------------------------------------------------------------
+hardening_fail2ban_bantime: 1h
+hardening_fail2ban_findtime: 10m
+hardening_fail2ban_maxretry: 5
+hardening_fail2ban_ignoreip:
+  - 127.0.0.1/8
+  - "::1"
+
+# --- Mises à jour automatiques ------------------------------------------------
+hardening_unattended_upgrades_reboot: false
+hardening_unattended_upgrades_reboot_time: "04:00"
+# Exclus des mises à jour automatiques : leur mise à jour redémarre les conteneurs.
+hardening_unattended_upgrades_package_blacklist:
+  - docker-ce
+  - docker-ce-cli
+  - containerd.io
+  - docker-compose-plugin
+
+# --- Paramètres noyau ---------------------------------------------------------
+# net.ipv4.ip_forward n'est pas touché : Docker en a besoin.
+hardening_sysctl:
+  net.ipv4.conf.all.accept_redirects: 0
+  net.ipv4.conf.default.accept_redirects: 0
+  net.ipv4.conf.all.send_redirects: 0
+  net.ipv4.conf.default.send_redirects: 0
+  net.ipv4.conf.all.accept_source_route: 0
+  net.ipv4.conf.default.accept_source_route: 0
+  net.ipv4.conf.all.log_martians: 1
+  net.ipv4.icmp_echo_ignore_broadcasts: 1
+  net.ipv4.tcp_syncookies: 1
+  net.ipv6.conf.all.accept_redirects: 0
+  net.ipv6.conf.default.accept_redirects: 0
+  kernel.kptr_restrict: 2
+  kernel.dmesg_restrict: 1
+  kernel.yama.ptrace_scope: 1
+  fs.protected_hardlinks: 1
+  fs.protected_symlinks: 1
+  fs.suid_dumpable: 0

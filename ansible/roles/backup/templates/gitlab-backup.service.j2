@@ -1,0 +1,18 @@
+# Géré par Ansible (rôle backup) : ne pas modifier à la main.
+[Unit]
+Description=Sauvegarde GitLab (données, secrets, empreintes, rotation)
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+EnvironmentFile={{ backup_env_file }}
+ExecStart={{ backup_scripts_dir }}/gitlab-backup.sh
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+TimeoutStartSec=6h
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectSystem=full
+ReadWritePaths={{ backup_dest_dir }}

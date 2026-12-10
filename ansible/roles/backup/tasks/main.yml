@@ -1,0 +1,47 @@
+---
+- name: Créer le dossier des archives (accès root uniquement)
+  ansible.builtin.file:
+    path: "{{ backup_dest_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Créer le dossier de configuration de la sauvegarde
+  ansible.builtin.file:
+    path: "{{ backup_env_file | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: Écrire la configuration de la sauvegarde
+  ansible.builtin.template:
+    src: backup.env.j2
+    dest: "{{ backup_env_file }}"
+    owner: root
+    group: root
+    mode: "0640"
+
+- name: Installer le service et le minuteur systemd de sauvegarde
+  ansible.builtin.template:
+    src: "{{ backup_unit }}.j2"
+    dest: "/etc/systemd/system/{{ backup_unit }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - gitlab-backup.service
+    - gitlab-backup.timer
+  loop_control:
+    loop_var: backup_unit
+  notify: Recharger systemd
+
+- name: Prendre en compte les unités systemd modifiées
+  ansible.builtin.meta: flush_handlers
+
+- name: Activer le minuteur de sauvegarde
+  ansible.builtin.systemd_service:
+    name: gitlab-backup.timer
+    state: started
+    enabled: true

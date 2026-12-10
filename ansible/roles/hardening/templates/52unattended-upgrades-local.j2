@@ -1,0 +1,12 @@
+// Géré par Ansible (rôle hardening) : ne pas modifier à la main.
+// Les paquets exclus sont mis à jour pendant une fenêtre de maintenance,
+// car leur mise à jour redémarre les conteneurs de la forge.
+Unattended-Upgrade::Package-Blacklist {
+{% for package in hardening_unattended_upgrades_package_blacklist %}
+    "{{ package }}";
+{% endfor %}
+};
+Unattended-Upgrade::Remove-Unused-Dependencies "true";
+Unattended-Upgrade::Automatic-Reboot "{{ hardening_unattended_upgrades_reboot | bool | string | lower }}";
+Unattended-Upgrade::Automatic-Reboot-Time "{{ hardening_unattended_upgrades_reboot_time }}";
+Unattended-Upgrade::SyslogEnable "true";

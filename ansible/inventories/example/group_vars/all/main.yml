@@ -1,0 +1,32 @@
+---
+# --- Système (rôle common) ----------------------------------------------------
+common_timezone: Europe/Paris
+common_admin_user: exploitant
+# Clés publiques autorisées pour le compte d'administration. Le rôle refuse de
+# s'exécuter tant qu'une clé contient A_REMPLACER (protection contre le verrouillage).
+common_admin_ssh_public_keys:
+  - "ssh-ed25519 A_REMPLACER exploitant@poste-admin"
+common_admin_passwordless_sudo: true
+
+# --- Durcissement (rôle hardening) --------------------------------------------
+hardening_ssh_allow_users:
+  - "{{ common_admin_user }}"
+# 22 : SSH d'administration ; 80/443 : reverse proxy TLS ; 2222 : git over SSH.
+hardening_ufw_allowed_tcp_ports: [22, 80, 443, 2222]
+hardening_unattended_upgrades_reboot: false
+
+# --- Docker -------------------------------------------------------------------
+# Personne dans le groupe docker par défaut (droit équivalent à root).
+docker_users: []
+
+# --- Stack GitLab (rôle gitlab_stack) -----------------------------------------
+gitlab_stack_dir: /opt/gitlab-ops
+gitlab_stack_gitlab_version: "19.6.3-ce.0"
+gitlab_stack_runner_version: "alpine-v19.6.2"
+gitlab_stack_sonarqube_db_password: "{{ vault_sonarqube_db_password }}"
+
+# --- Sauvegardes (rôle backup) ------------------------------------------------
+backup_scripts_dir: "{{ gitlab_stack_dir }}/scripts"
+backup_compose_file: "{{ gitlab_stack_dir }}/compose/docker-compose.yml"
+backup_dest_dir: /srv/backups/gitlab
+backup_on_calendar: "*-*-* 02:30:00"

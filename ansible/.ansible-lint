@@ -1,0 +1,6 @@
+---
+# Lancer depuis le dossier ansible/ : ansible-lint
+profile: production
+exclude_paths:
+  - .cache/
+  - collections/

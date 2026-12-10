@@ -1,0 +1,12 @@
+---
+- name: Appliquer les paramètres noyau de durcissement
+  ansible.posix.sysctl:
+    name: "{{ hardening_sysctl_item.key }}"
+    value: "{{ hardening_sysctl_item.value | string }}"
+    sysctl_file: /etc/sysctl.d/80-hardening.conf
+    state: present
+    reload: true
+  loop: "{{ hardening_sysctl | dict2items }}"
+  loop_control:
+    loop_var: hardening_sysctl_item
+    label: "{{ hardening_sysctl_item.key }}"

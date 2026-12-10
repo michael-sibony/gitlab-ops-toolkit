@@ -1,0 +1,11 @@
+# Géré par Ansible (rôle backup) : ne pas modifier à la main.
+[Unit]
+Description=Planification de la sauvegarde GitLab
+
+[Timer]
+OnCalendar={{ backup_on_calendar }}
+RandomizedDelaySec={{ backup_randomized_delay }}
+Persistent=true
+
+[Install]
+WantedBy=timers.target

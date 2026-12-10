@@ -1,0 +1,29 @@
+---
+docker_apt_repo_url: https://download.docker.com/linux
+docker_packages:
+  - docker-ce
+  - docker-ce-cli
+  - containerd.io
+  - docker-buildx-plugin
+  - docker-compose-plugin
+# Paquets des distributions qui entrent en conflit avec le dépôt officiel.
+docker_conflicting_packages:
+  - docker.io
+  - docker-compose
+  - docker-doc
+  - podman-docker
+  - containerd
+  - runc
+docker_apt_arch_map:
+  x86_64: amd64
+  aarch64: arm64
+# /etc/docker/daemon.json
+docker_daemon_options:
+  log-driver: json-file
+  log-opts:
+    max-size: "20m"
+    max-file: "5"
+  # Les conteneurs continuent de tourner pendant un redémarrage du démon.
+  live-restore: true
+# Comptes ajoutés au groupe docker (droit équivalent à root : à limiter).
+docker_users: []

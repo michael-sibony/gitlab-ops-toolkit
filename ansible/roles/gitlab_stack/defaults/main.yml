@@ -1,0 +1,65 @@
+---
+# Dossier d'installation sur le serveur (compose/ et scripts/ y sont copiés).
+gitlab_stack_dir: /opt/gitlab-ops
+# Racine du dépôt sur le poste de contrôle (playbooks/ -> ansible/ -> racine).
+gitlab_stack_source_dir: "{{ playbook_dir | dirname | dirname }}"
+
+# --- Versions épinglées -------------------------------------------------------
+gitlab_stack_gitlab_version: "19.6.3-ce.0"
+gitlab_stack_runner_version: "alpine-v19.6.2"
+gitlab_stack_sonarqube_version: "26.12.0.136340-community"
+gitlab_stack_sonarqube_db_version: "17.12-alpine"
+
+# --- GitLab -------------------------------------------------------------------
+gitlab_stack_hostname: gitlab.example.org
+gitlab_stack_external_url: "https://{{ gitlab_stack_hostname }}"
+gitlab_stack_timezone: Europe/Paris
+gitlab_stack_bind_address: 127.0.0.1
+gitlab_stack_http_port: 8080
+gitlab_stack_ssh_bind_address: 0.0.0.0
+gitlab_stack_ssh_port: 2222
+gitlab_stack_subnet: 172.30.0.0/24
+gitlab_stack_monitoring_whitelist:
+  - 127.0.0.0/8
+  - "::1/128"
+  - "{{ gitlab_stack_subnet }}"
+gitlab_stack_trusted_proxies:
+  - "{{ gitlab_stack_subnet }}"
+gitlab_stack_puma_workers: 2
+gitlab_stack_sidekiq_concurrency: 10
+gitlab_stack_prometheus_enable: false
+gitlab_stack_cpus: 4
+gitlab_stack_memory: 8g
+gitlab_stack_memory_reservation: 4g
+gitlab_stack_backup_keep_time: 604800
+# Adresse des sondes, vue depuis le serveur lui-même.
+gitlab_stack_probe_url: "http://127.0.0.1:{{ gitlab_stack_http_port }}"
+gitlab_stack_ready_timeout: 900
+
+# --- GitLab Runner ------------------------------------------------------------
+gitlab_stack_runner_cpus: 1
+gitlab_stack_runner_memory: 512m
+
+# --- SonarQube ----------------------------------------------------------------
+gitlab_stack_sonarqube_enabled: false
+gitlab_stack_sonarqube_db_password: ""
+gitlab_stack_sonarqube_bind_address: 127.0.0.1
+gitlab_stack_sonarqube_http_port: 9000
+gitlab_stack_sonarqube_cpus: 2
+gitlab_stack_sonarqube_memory: 4g
+gitlab_stack_sonarqube_db_cpus: 1
+gitlab_stack_sonarqube_db_memory: 1g
+gitlab_stack_sonarqube_search_java_opts: ""
+# Prérequis Elasticsearch embarqué dans SonarQube.
+gitlab_stack_sonarqube_sysctl:
+  vm.max_map_count: 524288
+  fs.file-max: 131072
+
+# Scripts d'exploitation copiés depuis scripts/ du dépôt.
+gitlab_stack_scripts:
+  - gitlab-backup.sh
+  - gitlab-restore.sh
+  - post-upgrade-check.sh
+  - register-runner.sh
+  - sonarqube-bootstrap.sh
+  - lib/common.sh
