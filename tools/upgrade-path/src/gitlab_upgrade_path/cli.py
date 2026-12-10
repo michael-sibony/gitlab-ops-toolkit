@@ -93,7 +93,8 @@ def main(argv: list[str] | None = None) -> int:
         current = parse_version(args.current)
         target = parse_version(args.target)
     except InvalidVersionError as exc:
-        parser.error(str(exc))
+        parser.error(str(exc))  # affiche l'usage et quitte avec le code 2
+        return 2  # pragma: no cover (jamais atteint, explicite pour les analyseurs)
 
     try:
         catalog = load_stops(args.stops_file)
