@@ -23,7 +23,7 @@ performances.
 
 ## Mise en service : `scripts/sonarqube-bootstrap.sh`
 
-Le script est idempotent : on peut le relancer sans risque.
+Le script est idempotent : on peut le relancer sans risque. Il demande `curl` et `jq`.
 
 ```bash
 export SONAR_ADMIN_PASSWORD='...'   # 12 caractères minimum, majuscule, minuscule, chiffre, symbole
@@ -31,7 +31,10 @@ export SONAR_ADMIN_PASSWORD='...'   # 12 caractères minimum, majuscule, minuscu
 ```
 
 1. Il remplace le mot de passe initial du compte `admin`.
-2. Il crée la quality gate **Forge** et en fait la gate par défaut.
+2. Il crée la quality gate **Forge**, aligne ses conditions sur le tableau ci-dessous
+   et en fait la gate par défaut. Les versions récentes de SonarQube pré-remplissent
+   toute nouvelle gate : les conditions déjà présentes sont mises à jour, les autres
+   sont créées.
 3. Avec `--project-key`, il crée le projet et affiche `SONAR_TOKEN=...`, un jeton
    d'analyse limité à ce projet, à mettre en variable CI masquée et protégée.
 

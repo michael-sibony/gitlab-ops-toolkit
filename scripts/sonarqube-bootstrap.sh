@@ -102,28 +102,48 @@ ensure_admin_password() {
   fi
 }
 
+# Conditions de la gate, sur le nouveau code : métrique:opérateur:seuil d'erreur.
+GATE_CONDITIONS=(
+  "new_violations:GT:0"
+  "new_security_hotspots_reviewed:LT:100"
+  "new_coverage:LT:80"
+  "new_duplicated_lines_density:GT:3"
+)
+
 ensure_quality_gate() {
   if api GET qualitygates/show -G --data-urlencode "name=${GATE}" >/dev/null 2>&1; then
-    log "Quality gate « ${GATE} » déjà présente"
+    log "Quality gate « ${GATE} » déjà présente : alignement des conditions"
   else
-    log "Création de la quality gate « ${GATE} » (conditions sur le nouveau code)"
+    log "Création de la quality gate « ${GATE} »"
     api POST qualitygates/create --data-urlencode "name=${GATE}" >/dev/null
-    local condition metric op error
-    # métrique:opérateur:seuil d'erreur
-    for condition in \
-      "new_violations:GT:0" \
-      "new_security_hotspots_reviewed:LT:100" \
-      "new_coverage:LT:80" \
-      "new_duplicated_lines_density:GT:3"; do
-      IFS=: read -r metric op error <<<"${condition}"
+  fi
+
+  # Les versions récentes ajoutent des conditions par défaut à toute nouvelle gate :
+  # on met à jour celles qui existent et on crée les autres.
+  local gate condition metric op error existing_id
+  gate="$(api GET qualitygates/show -G --data-urlencode "name=${GATE}")"
+  for condition in "${GATE_CONDITIONS[@]}"; do
+    IFS=: read -r metric op error <<<"${condition}"
+    # $metric est une variable jq, pas une variable du shell.
+    # shellcheck disable=SC2016
+    existing_id="$(jq -r --arg metric "${metric}" \
+      '.conditions[]? | select(.metric == $metric) | .id' <<<"${gate}")"
+    if [[ -n "${existing_id}" ]]; then
+      api POST qualitygates/update_condition \
+        --data-urlencode "id=${existing_id}" \
+        --data-urlencode "metric=${metric}" \
+        --data-urlencode "op=${op}" \
+        --data-urlencode "error=${error}" >/dev/null
+    else
       api POST qualitygates/create_condition \
         --data-urlencode "gateName=${GATE}" \
         --data-urlencode "metric=${metric}" \
         --data-urlencode "op=${op}" \
         --data-urlencode "error=${error}" >/dev/null
-      log "  condition : ${metric} ${op} ${error}"
-    done
-  fi
+    fi
+    log "  condition : ${metric} ${op} ${error}"
+  done
+
   api POST qualitygates/set_as_default --data-urlencode "name=${GATE}" >/dev/null
   log "Quality gate par défaut : ${GATE}"
 }
@@ -151,7 +171,7 @@ ensure_project_token() {
 
 main() {
   parse_args "$@"
-  require_cmd curl sed grep
+  require_cmd curl sed grep jq
   wait_up
   ensure_admin_password
   ensure_quality_gate
