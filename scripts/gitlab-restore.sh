@@ -98,7 +98,7 @@ restore_config() {
       *) ;;
     esac
   done < <(tar -tf "${CONFIG_FILE}")
-  printf '%s\n' "${members[@]}" | grep -qx 'gitlab-secrets.json' \
+  grep -qx 'gitlab-secrets.json' <<<"$(printf '%s\n' "${members[@]}")" \
     || die "gitlab-secrets.json absent de ${CONFIG_FILE}"
 
   log "Restauration de la configuration : ${members[*]}"

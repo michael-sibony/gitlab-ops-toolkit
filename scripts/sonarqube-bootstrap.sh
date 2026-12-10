@@ -55,10 +55,20 @@ parse_args() {
 }
 
 # Appel authentifié à l'API web : api MÉTHODE chemin [arguments curl...]
+# Écrit le corps de la réponse ; en cas d'erreur HTTP, journalise le message de
+# SonarQube et renvoie 1.
 api() {
-  local method="$1" path="$2"
+  local method="$1" path="$2" response code
   shift 2
-  curl -fsS --max-time 60 -u "admin:${ADMIN_PASSWORD}" -X "${method}" "${URL}/api/${path}" "$@"
+  response="$(curl -sS --max-time 60 -u "admin:${ADMIN_PASSWORD}" -X "${method}" \
+    -w '\n%{http_code}' "${URL}/api/${path}" "$@")" || return 1
+  code="${response##*$'\n'}"
+  response="${response%$'\n'*}"
+  if [[ "${code}" != 2* ]]; then
+    log "API ${method} ${path} : HTTP ${code} ${response}"
+    return 1
+  fi
+  printf '%s\n' "${response}"
 }
 
 wait_up() {

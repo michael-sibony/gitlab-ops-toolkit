@@ -73,7 +73,9 @@ export_config() {
   # shellcheck disable=SC2016
   gitlab_exec sh -c 'cd /etc/gitlab && tar -cf - gitlab-secrets.json $(ls gitlab.rb ssh_host_* 2>/dev/null)' \
     >"${target}"
-  tar -tf "${target}" | grep -qx 'gitlab-secrets.json' \
+  local members
+  members="$(tar -tf "${target}")"
+  grep -qx 'gitlab-secrets.json' <<<"${members}" \
     || die "gitlab-secrets.json absent de l'archive de configuration"
 }
 
