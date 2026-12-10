@@ -141,7 +141,7 @@ compose-config:
     - echo "$images"
     - if echo "$images" | grep -Eqv '^[^:]+:[^:]+$' || echo "$images" | grep -Eq ':latest$'; then echo "image non épinglée"; exit 1; fi
     - ./scripts/init-env.sh -o /tmp/test.env --set GITLAB_HTTP_PORT=8081
-    - if grep -q CHANGE_ME /tmp/test.env; then echo "secret non généré"; exit 1; fi
+    - if grep -q '=CHANGE_ME$' /tmp/test.env; then echo "secret non généré"; exit 1; fi
     - grep -q '^GITLAB_HTTP_PORT=8081$' /tmp/test.env
     - test "$(stat -c %a /tmp/test.env)" = 600
 

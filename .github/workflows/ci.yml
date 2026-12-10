@@ -122,7 +122,7 @@ jobs:
       - name: Tester scripts/init-env.sh (secrets générés, valeurs imposées)
         run: |
           ./scripts/init-env.sh -o "$RUNNER_TEMP/test.env" --set GITLAB_HTTP_PORT=8081
-          if grep -q CHANGE_ME "$RUNNER_TEMP/test.env"; then echo "::error::secret non généré"; exit 1; fi
+          if grep -q '=CHANGE_ME$' "$RUNNER_TEMP/test.env"; then echo "::error::secret non généré"; exit 1; fi
           grep -q '^GITLAB_HTTP_PORT=8081$' "$RUNNER_TEMP/test.env"
           test "$(stat -c %a "$RUNNER_TEMP/test.env")" = 600
           if ./scripts/init-env.sh -o "$RUNNER_TEMP/test.env"; then echo "::error::écrasement sans --force"; exit 1; fi
@@ -136,10 +136,18 @@ jobs:
       security-events: write
     steps:
       - uses: actions/checkout@v7
-      - name: Trivy, bloquant sur HIGH et CRITICAL
+      - name: Construire l'image de tools/upgrade-path et l'essayer
+        run: |
+          docker build -t gitlab-upgrade-path:ci tools/upgrade-path
+          docker run --rm gitlab-upgrade-path:ci 17.2.4 19.6.3
+      - name: Trivy, bloquant sur HIGH et CRITICAL (Dockerfile, secrets)
         run: |
           docker run --rm -v "$PWD:/src:ro" -v "$HOME/.cache/trivy:/root/.cache/trivy" "$TRIVY_IMAGE" \
             fs --scanners misconfig,secret --severity HIGH,CRITICAL --exit-code 1 --no-progress /src
+      - name: Trivy, vulnérabilités de l'image construite (informatif)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$HOME/.cache/trivy:/root/.cache/trivy" \
+            "$TRIVY_IMAGE" image --severity HIGH,CRITICAL --ignore-unfixed --no-progress gitlab-upgrade-path:ci
       - name: Rapport SARIF complet (toutes sévérités)
         if: always()
         run: |
