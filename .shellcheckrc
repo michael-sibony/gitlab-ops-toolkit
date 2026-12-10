@@ -1,0 +1,3 @@
+# Les scripts sourcent lib/common.sh relativement à leur propre dossier.
+source-path=SCRIPTDIR
+external-sources=true
