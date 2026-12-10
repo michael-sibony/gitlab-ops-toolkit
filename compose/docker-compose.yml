@@ -1,0 +1,197 @@
+---
+# Forge logicielle auto-hébergée : GitLab CE + GitLab Runner (exécuteur docker),
+# et, avec le profil « qualite », SonarQube Community + PostgreSQL.
+#
+#   ../scripts/init-env.sh                      # crée .env et génère les secrets
+#   docker compose up -d                        # GitLab + Runner
+#   docker compose --profile qualite up -d      # + SonarQube + PostgreSQL
+#
+# Toutes les versions sont épinglées dans .env (voir .env.example).
+# Avant de changer GITLAB_VERSION : docs/runbook-montee-de-version.md.
+
+name: forge
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
+services:
+  gitlab:
+    image: "gitlab/gitlab-ce:${GITLAB_VERSION:-19.6.3-ce.0}"
+    hostname: "${GITLAB_HOSTNAME:-gitlab.example.org}"
+    restart: unless-stopped
+    shm_size: "256m"
+    environment:
+      TZ: "${GITLAB_TIMEZONE:-Europe/Paris}"
+      # Configuration Omnibus (Ruby). Le HTTPS est terminé par le reverse proxy de
+      # l'hôte : GitLab écoute en HTTP sur le port 80 du conteneur.
+      GITLAB_OMNIBUS_CONFIG: |
+        external_url '${GITLAB_EXTERNAL_URL:-https://gitlab.example.org}'
+        nginx['listen_port'] = 80
+        nginx['listen_https'] = false
+        nginx['real_ip_trusted_addresses'] = %w[${GITLAB_TRUSTED_PROXIES:-172.30.0.0/24}]
+        nginx['real_ip_header'] = 'X-Forwarded-For'
+        nginx['real_ip_recursive'] = 'on'
+        gitlab_rails['trusted_proxies'] = %w[${GITLAB_TRUSTED_PROXIES:-172.30.0.0/24}]
+        gitlab_rails['gitlab_shell_ssh_port'] = ${GITLAB_SSH_PORT:-2222}
+        gitlab_rails['time_zone'] = '${GITLAB_TIMEZONE:-Europe/Paris}'
+        gitlab_rails['monitoring_whitelist'] = %w[${GITLAB_MONITORING_WHITELIST:-127.0.0.0/8 ::1/128 172.30.0.0/24}]
+        gitlab_rails['backup_keep_time'] = ${GITLAB_BACKUP_KEEP_TIME:-604800}
+        gitlab_rails['backup_archive_permissions'] = 0640
+        letsencrypt['enable'] = false
+        puma['worker_processes'] = ${GITLAB_PUMA_WORKERS:-2}
+        sidekiq['concurrency'] = ${GITLAB_SIDEKIQ_CONCURRENCY:-10}
+        prometheus_monitoring['enable'] = ${GITLAB_PROMETHEUS_ENABLE:-false}
+    ports:
+      # HTTP derrière le reverse proxy TLS de l'hôte : écoute locale par défaut.
+      - "${GITLAB_BIND_ADDRESS:-127.0.0.1}:${GITLAB_HTTP_PORT:-8080}:80"
+      # git over SSH, exposé (le SSH d'administration de l'hôte reste sur 22).
+      - "${GITLAB_SSH_BIND_ADDRESS:-0.0.0.0}:${GITLAB_SSH_PORT:-2222}:22"
+    volumes:
+      - gitlab_config:/etc/gitlab
+      - gitlab_logs:/var/log/gitlab
+      - gitlab_data:/var/opt/gitlab
+      - gitlab_backups:/var/opt/gitlab/backups
+    healthcheck:
+      test: ["CMD", "/opt/gitlab/embedded/bin/curl", "-fsS", "--max-time", "10", "http://127.0.0.1/-/readiness"]
+      interval: 60s
+      timeout: 15s
+      retries: 5
+      start_period: 15m
+      start_interval: 15s
+    deploy:
+      resources:
+        limits:
+          cpus: "${GITLAB_CPUS:-4}"
+          memory: "${GITLAB_MEMORY:-8g}"
+        reservations:
+          memory: "${GITLAB_MEMORY_RESERVATION:-4g}"
+    logging: *default-logging
+    networks:
+      - net
+
+  gitlab-runner:
+    image: "gitlab/gitlab-runner:${GITLAB_RUNNER_VERSION:-alpine-v19.6.2}"
+    restart: unless-stopped
+    depends_on:
+      gitlab:
+        condition: service_started
+    environment:
+      TZ: "${GITLAB_TIMEZONE:-Europe/Paris}"
+    volumes:
+      - gitlab_runner_config:/etc/gitlab-runner
+      # Exécuteur docker : le runner pilote le démon de l'hôte. Accès équivalent à
+      # root sur l'hôte : voir docs/securite.md (hôte dédié ou mode rootless).
+      - /var/run/docker.sock:/var/run/docker.sock
+    healthcheck:
+      test: ["CMD", "pgrep", "-x", "gitlab-runner"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    security_opt:
+      - "no-new-privileges:true"
+    deploy:
+      resources:
+        limits:
+          cpus: "${GITLAB_RUNNER_CPUS:-1}"
+          memory: "${GITLAB_RUNNER_MEMORY:-512m}"
+    logging: *default-logging
+    networks:
+      - net
+
+  sonarqube-db:
+    image: "postgres:${SONARQUBE_DB_VERSION:-17.12-alpine}"
+    profiles: ["qualite"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: sonar
+      POSTGRES_DB: sonar
+      POSTGRES_PASSWORD: "${SONARQUBE_DB_PASSWORD:-}"
+    volumes:
+      - sonarqube_db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "sonar", "-d", "sonar"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    security_opt:
+      - "no-new-privileges:true"
+    deploy:
+      resources:
+        limits:
+          cpus: "${SONARQUBE_DB_CPUS:-1}"
+          memory: "${SONARQUBE_DB_MEMORY:-1g}"
+    logging: *default-logging
+    networks:
+      - net
+
+  sonarqube:
+    image: "sonarqube:${SONARQUBE_VERSION:-26.12.0.136340-community}"
+    profiles: ["qualite"]
+    restart: unless-stopped
+    depends_on:
+      sonarqube-db:
+        condition: service_healthy
+    environment:
+      SONAR_JDBC_URL: "jdbc:postgresql://sonarqube-db:5432/sonar"
+      SONAR_JDBC_USERNAME: sonar
+      SONAR_JDBC_PASSWORD: "${SONARQUBE_DB_PASSWORD:-}"
+      # Options JVM supplémentaires du moteur de recherche embarqué (vide par défaut).
+      SONAR_SEARCH_JAVAADDITIONALOPTS: "${SONARQUBE_SEARCH_JAVA_OPTS:-}"
+    ports:
+      - "${SONARQUBE_BIND_ADDRESS:-127.0.0.1}:${SONARQUBE_HTTP_PORT:-9000}:9000"
+    volumes:
+      - sonarqube_data:/opt/sonarqube/data
+      - sonarqube_extensions:/opt/sonarqube/extensions
+      - sonarqube_logs:/opt/sonarqube/logs
+    ulimits:
+      nofile:
+        soft: 131072
+        hard: 131072
+      nproc: 8192
+    healthcheck:
+      # Pas de curl garanti dans l'image : requête HTTP en bash pur.
+      test:
+        - "CMD"
+        - "bash"
+        - "-c"
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/9000 &&
+          printf 'GET /api/system/status HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3 &&
+          grep -q '"status":"UP"' <&3
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 5m
+      start_interval: 10s
+    security_opt:
+      - "no-new-privileges:true"
+    deploy:
+      resources:
+        limits:
+          cpus: "${SONARQUBE_CPUS:-2}"
+          memory: "${SONARQUBE_MEMORY:-4g}"
+    logging: *default-logging
+    networks:
+      - net
+
+networks:
+  net:
+    ipam:
+      config:
+        - subnet: "${FORGE_SUBNET:-172.30.0.0/24}"
+
+volumes:
+  gitlab_config:
+  gitlab_logs:
+  gitlab_data:
+  gitlab_backups:
+  gitlab_runner_config:
+  sonarqube_data:
+  sonarqube_extensions:
+  sonarqube_logs:
+  sonarqube_db:

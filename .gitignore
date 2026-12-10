@@ -1,0 +1,27 @@
+# Secrets et fichiers locaux : ne jamais committer
+compose/.env
+*.vault-pass
+.vault_pass*
+ansible/inventories/*/group_vars/*/vault.yml
+
+# Archives de sauvegarde
+backups/
+*_gitlab_backup.tar
+*_gitlab_config.tar
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+.scannerwork/
+
+# Ansible
+ansible/collections/
+*.retry
