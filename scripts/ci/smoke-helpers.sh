@@ -76,8 +76,13 @@ cmd_ci_lint() {
     jq '{valid, errors, warnings}' <<<"${result}" >&2
     die "${file} refusé par l'API CI Lint de GitLab"
   fi
-  log "${file} validé par l'API CI Lint ($(jq '.warnings | length' <<<"${result}") avertissement(s))"
-  jq -r '.warnings[]?' <<<"${result}" >&2
+  local warnings
+  warnings="$(jq '.warnings | length' <<<"${result}")"
+  if ((warnings > 0)); then
+    jq -r '.warnings[]' <<<"${result}" >&2
+    die "${file} : ${warnings} avertissement(s) de l'API CI Lint"
+  fi
+  log "${file} validé par l'API CI Lint, sans erreur ni avertissement"
 }
 
 cmd_runner_online() {
