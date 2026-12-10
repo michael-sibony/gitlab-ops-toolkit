@@ -1,0 +1,7 @@
+.pytest_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+**/__pycache__/
+*.egg-info/
+tests/

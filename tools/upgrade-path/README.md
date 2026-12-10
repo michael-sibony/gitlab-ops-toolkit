@@ -19,6 +19,13 @@ pip install ./tools/upgrade-path          # ou : pip install -e "./tools/upgrade
 
 Sans installation : `PYTHONPATH=tools/upgrade-path/src python3 -m gitlab_upgrade_path ...`
 
+Avec Docker (image non root, construite et scannée par Trivy dans la CI) :
+
+```bash
+docker build -t gitlab-upgrade-path tools/upgrade-path
+docker run --rm gitlab-upgrade-path 17.2.4 19.6.3
+```
+
 ## Utilisation
 
 ```console
